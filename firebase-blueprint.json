@@ -1,0 +1,29 @@
+{
+  "entities": {
+    "VisitCounter": {
+      "title": "VisitCounter",
+      "description": "Public aggregate visit counter for the soil digital map application, containing no PII.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "description": "Monotonically increasing total number of visits."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest recorded visit."
+        }
+      },
+      "required": ["count", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/site_metrics/{metricId}": {
+      "schema": {
+        "$ref": "#/entities/VisitCounter"
+      },
+      "description": "Stores the singleton public visit counter document at /site_metrics/visits."
+    }
+  }
+}

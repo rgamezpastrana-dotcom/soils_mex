@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny all paths unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Strict Validation Blueprint for VisitCounter (no PII, strict keys/types/bounds)
+    function isValidVisitCounter(data) {
+      return data.keys().hasAll(['count', 'updatedAt'])
+        && data.keys().hasOnly(['count', 'updatedAt'])
+        && data.count is int
+        && data.count >= 1
+        && data.count <= 1000000000
+        && data.updatedAt is timestamp;
+    }
+
+    // Action helper: monotonic +1 visit increment with server timestamp integrity
+    function isIncrementVisitAction() {
+      return incoming().count == existing().count + 1
+        && incoming().updatedAt == request.time;
+    }
+
+    // Public non-PII aggregate visit counter singleton: /site_metrics/visits
+    match /site_metrics/{metricId} {
+      // Allow single-document read only on the fixed 'visits' counter (no collection listing)
+      allow get: if isValidId(metricId) && metricId == 'visits';
+      allow list: if false;
+
+      // Allow initializing the singleton counter at exactly 1 with server timestamp
+      allow create: if isValidId(metricId)
+        && metricId == 'visits'
+        && isValidVisitCounter(incoming())
+        && incoming().count == 1
+        && incoming().updatedAt == request.time;
+
+      // Allow strictly validated monotonic +1 increments with exact key allowlist
+      allow update: if isValidId(metricId)
+        && metricId == 'visits'
+        && isValidVisitCounter(incoming())
+        && (
+          isIncrementVisitAction()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt'])
+        );
+
+      allow delete: if false;
+    }
+  }
+}

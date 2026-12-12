@@ -1,0 +1,6 @@
+{
+  "name": "Edafología México — Analizador Textural CONABIO",
+  "description": "Mapa interactivo de suelos de México conectado al Geoportal de la CONABIO para calcular porcentajes de arcilla, arena y limo, graficar el triángulo textural USDA y clasificar la textura predominante del suelo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
