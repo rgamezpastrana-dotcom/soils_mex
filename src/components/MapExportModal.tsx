@@ -24,7 +24,7 @@ const ELEMENT_TOGGLES: Array<{
   {
     key: 'showLegend',
     label: 'Simbología (Leyenda)',
-    description: 'Escala cromática CONABIO, referencias de puntos muestreados y datum.',
+    description: 'Escala cromática ISRIC SoilGrids, referencias de puntos muestreados y datum.',
   },
   {
     key: 'showCoordinates',

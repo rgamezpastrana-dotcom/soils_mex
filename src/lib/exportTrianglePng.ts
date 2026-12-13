@@ -155,7 +155,7 @@ export async function exportUsdaTrianglePng300Dpi({
   ctx.fillStyle = '#475569';
   ctx.font = `400 28px ${SANS}`;
   ctx.fillText(
-    `MAPA DIGITAL DE PROPIEDADES DEL SUELO · CONABIO (1000 m) · Profundidad: ${depthLabel}`,
+    `MAPA DIGITAL DE PROPIEDADES DEL SUELO · ISRIC SoilGrids v2.0 (250 m) · Profundidad: ${depthLabel}`,
     MARGIN_X,
     166,
   );
@@ -561,7 +561,7 @@ export async function exportUsdaTrianglePng300Dpi({
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillText(
-    'Fuente: Geoportal SNIB — CONABIO (Mapeo Digital de Suelos 1000 m). Clasificación: USDA NRCS.',
+    'Fuente: ISRIC SoilGrids v2.0 (250 m). Clasificación: USDA NRCS.',
     MARGIN_X,
     footerY,
   );
@@ -590,7 +590,7 @@ export async function exportUsdaTrianglePng300Dpi({
   const downloadUrl = URL.createObjectURL(finalBlob);
   const link = document.createElement('a');
   link.href = downloadUrl;
-  link.download = `triangulo_texturas_conabio_${depthSlug}_300dpi_${todayStr}.png`;
+  link.download = `triangulo_texturas_soilgrids_${depthSlug}_300dpi_${todayStr}.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

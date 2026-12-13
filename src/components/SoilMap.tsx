@@ -2,6 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Compass, ImageDown, Layers, LocateFixed, MapPin, Navigation } from 'lucide-react';
 import { exportCartographicMapPng, type MapExportConfig } from '../lib/exportMapPng';
+import {
+  buildSoilGridsLegendUrl,
+  buildSoilGridsSldBody,
+  getSoilColorRamp,
+  getSoilGridsWmsBaseUrl,
+  getSoilGridsWmsLayerName,
+} from '../lib/soilgridsClient';
 import type { BasemapMode, DepthCode, SampleRecord, WmsOverlayMode } from '../types/soil';
 import { MapExportModal } from './MapExportModal';
 
@@ -26,44 +33,29 @@ const BASEMAP_CONFIG: Record<
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
     referenceUrl:
       'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; Esri, HERE, Garmin, OpenStreetMap · CONABIO Geoportal',
+    attribution: '&copy; Esri, HERE, Garmin, OpenStreetMap · ISRIC SoilGrids v2.0',
     maxZoom: 16,
   },
   satellite: {
     label: 'Satélite',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; Esri World Imagery · CONABIO Geoportal',
+    attribution: '&copy; Esri World Imagery · ISRIC SoilGrids v2.0',
     maxZoom: 18,
   },
   topo: {
     label: 'Relieve',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; Esri World Topo Map · CONABIO Geoportal',
+    attribution: '&copy; Esri World Topo Map · ISRIC SoilGrids v2.0',
     maxZoom: 18,
   },
 };
 
-function getConabioWmsLayerName(mode: WmsOverlayMode, depth: DepthCode): string | null {
-  switch (mode) {
-    case 'clay':
-      return `cnb:cly_${depth}_pgw`;
-    case 'sand':
-      return `cnb:snd_${depth}_pgw`;
-    case 'silt':
-      return `cnb:slt_${depth}_pgw`;
-    case 'edaphology':
-      return 'cnb:eda251mgw';
-    default:
-      return null;
-  }
-}
-
 const OVERLAY_LABELS: Record<WmsOverlayMode, string> = {
   none: 'Sin capa raster',
-  clay: 'Arcilla (CONABIO)',
-  sand: 'Arena (CONABIO)',
-  silt: 'Limo (CONABIO)',
-  edaphology: 'Edafología 1:250k',
+  clay: 'Arcilla (SoilGrids)',
+  sand: 'Arena (SoilGrids)',
+  silt: 'Limo (SoilGrids)',
+  edaphology: 'Edafología WRB (ISRIC)',
 };
 
 export function SoilMap({
@@ -86,7 +78,7 @@ export function SoilMap({
 
   const [basemap, setBasemap] = useState<BasemapMode>('carto');
   const [wmsOverlay, setWmsOverlay] = useState<WmsOverlayMode>('clay');
-  const [wmsOpacity, setWmsOpacity] = useState<number>(0.55);
+  const [wmsOpacity, setWmsOpacity] = useState<number>(0.68);
   const [hoverCoords, setHoverCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [coordInput, setCoordInput] = useState('');
   const [coordError, setCoordError] = useState<string | null>(null);
@@ -197,7 +189,7 @@ export function SoilMap({
     }
   }, [basemap]);
 
-  // Update live CONABIO WMS overlay layer
+  // Update live ISRIC SoilGrids WMS overlay layer directly over HTTPS
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -207,18 +199,26 @@ export function SoilMap({
       wmsLayerRef.current = null;
     }
 
-    const layerName = getConabioWmsLayerName(wmsOverlay, depth);
-    if (!layerName) return;
+    const wmsBaseUrl = getSoilGridsWmsBaseUrl(wmsOverlay);
+    const layerName = getSoilGridsWmsLayerName(wmsOverlay, depth);
+    if (!wmsBaseUrl || !layerName) return;
 
-    const wms = L.tileLayer.wms('/api/wms', {
+    const sldBody = buildSoilGridsSldBody(wmsOverlay, depth);
+    const wmsOptions: L.WMSOptions & { SLD_BODY?: string } = {
       layers: layerName,
       format: 'image/png',
       transparent: true,
       version: '1.1.1',
       opacity: wmsOpacity,
       zIndex: 200,
-      attribution: 'CONABIO Geoportal SNIB',
-    });
+      crossOrigin: 'anonymous',
+      attribution: 'ISRIC SoilGrids v2.0',
+    };
+    if (sldBody) {
+      wmsOptions.SLD_BODY = sldBody;
+    }
+
+    const wms = L.tileLayer.wms(wmsBaseUrl, wmsOptions);
 
     wms.addTo(map);
     wmsLayerRef.current = wms;
@@ -308,7 +308,9 @@ export function SoilMap({
     onSelectPoint(Number(lat.toFixed(5)), Number(lng.toFixed(5)));
   };
 
-  const activeWmsLayerName = getConabioWmsLayerName(wmsOverlay, depth);
+  const activeWmsLayerName = getSoilGridsWmsLayerName(wmsOverlay, depth);
+  const activeColorRamp = getSoilColorRamp(wmsOverlay);
+  const activeLegendUrl = activeColorRamp ? null : buildSoilGridsLegendUrl(wmsOverlay, depth);
 
   const handleExportMap = async () => {
     const map = mapRef.current;
@@ -432,7 +434,7 @@ export function SoilMap({
           >
             <Layers className="w-3.5 h-3.5 text-cyan-700" />
             <span className="sm:hidden">Capas</span>
-            <span className="hidden sm:inline">Capas CONABIO</span>
+            <span className="hidden sm:inline">Capas SoilGrids</span>
           </button>
         </div>
 
@@ -459,11 +461,11 @@ export function SoilMap({
               </div>
             </div>
 
-            {/* CONABIO WMS Raster Overlay */}
+            {/* ISRIC SoilGrids WMS Raster Overlay */}
             <div className="pt-2 border-t border-slate-200">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[11px] font-medium text-slate-500">
-                  Capa WMS Geoportal CONABIO
+                  Capa WMS ISRIC SoilGrids
                 </span>
               </div>
               <div className="space-y-1">
@@ -487,7 +489,7 @@ export function SoilMap({
               </div>
             </div>
 
-            {/* Opacity slider + Live CONABIO legend */}
+            {/* Opacity slider + Live SoilGrids legend */}
             {activeWmsLayerName && (
               <div className="pt-2 border-t border-slate-200 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
@@ -503,22 +505,46 @@ export function SoilMap({
                   step={0.05}
                   value={wmsOpacity}
                   onChange={(e) => setWmsOpacity(Number(e.target.value))}
-                  aria-label="Opacidad de capa CONABIO"
+                  aria-label="Opacidad de capa SoilGrids"
                   className="w-full accent-cyan-700 cursor-pointer"
                 />
-                {wmsOverlay !== 'edaphology' && (
+                {activeColorRamp ? (
                   <div className="pt-1">
-                    <div className="text-[10px] text-slate-500 mb-1">
-                      Escala CONABIO ({activeWmsLayerName.replace('cnb:', '')})
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 mb-1.5">
+                      <span>Escala alto contraste (%)</span>
+                      <span className="font-mono text-slate-400">{depth}</span>
                     </div>
-                    <img
-                      src={`/api/wms?request=GetLegendGraphic&layer=${encodeURIComponent(activeWmsLayerName)}`}
-                      alt={`Leyenda de ${OVERLAY_LABELS[wmsOverlay]}`}
-                      className="max-h-28 w-auto object-contain bg-white border border-slate-100 rounded p-1"
-                      loading="lazy"
-                    />
+                    <div className="bg-white border border-slate-100 rounded p-2 space-y-1">
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+                        {activeColorRamp.map((stop) => (
+                          <div key={stop.label} className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-3.5 h-3 rounded-xs border border-slate-300/80 shrink-0"
+                              style={{ backgroundColor: stop.color }}
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono text-[10px] tabular-nums text-slate-700 truncate">
+                              {stop.label}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                )}
+                ) : activeLegendUrl ? (
+                  <div className="pt-1">
+                    <div className="text-[10px] text-slate-500 mb-1">Grupos WRB (ISRIC)</div>
+                    <div className="max-h-36 overflow-y-auto bg-white border border-slate-100 rounded p-1">
+                      <img
+                        src={activeLegendUrl}
+                        alt={`Leyenda de ${OVERLAY_LABELS[wmsOverlay]}`}
+                        crossOrigin="anonymous"
+                        className="w-auto max-w-full object-contain"
+                        loading="lazy"
+                      />
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -543,7 +569,7 @@ export function SoilMap({
           </span>
           <span className="hidden sm:inline text-[11px] text-slate-500 truncate">
             {isLoading
-              ? 'Consultando Geoportal CONABIO...'
+              ? 'Consultando ISRIC SoilGrids...'
               : 'Haz clic en cualquier punto de México para analizar el suelo'}
           </span>
           {isLoading && (

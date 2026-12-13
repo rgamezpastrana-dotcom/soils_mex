@@ -6,15 +6,14 @@ import { SoilMap } from './components/SoilMap';
 import { UsdaTriangle } from './components/UsdaTriangle';
 import { VisitCounter } from './components/VisitCounter';
 import { exportUsdaTrianglePng300Dpi } from './lib/exportTrianglePng';
+import { querySoilGridsPoint } from './lib/soilgridsClient';
 import { classifyUsdaTexture } from './lib/usdaTexture';
 import {
   SOIL_DEPTHS,
-  type ConabioEdaphologyMeta,
   type DepthCode,
   type SampleRecord,
-  type SoilApiResponse,
+  type SoilClassificationMeta,
   type SoilComposition,
-  type SoilProfileApiResponse,
 } from './types/soil';
 
 type PanelTab = 'explorer' | 'profile' | 'samples';
@@ -63,17 +62,15 @@ async function resolveSamplesForDepth(
       }
 
       try {
-        const res = await fetch(
-          `/api/soil?lat=${encodeURIComponent(sample.lat)}&lng=${encodeURIComponent(sample.lng)}&depth=${encodeURIComponent(targetDepth)}`,
-        );
-        if (!res.ok) return sample;
-        const data = (await res.json()) as SoilApiResponse;
+        const data = await querySoilGridsPoint(sample.lat, sample.lng, targetDepth);
         if (data.available && data.composition) {
           changed = true;
-          return applyHorizonToSample(sample, data.composition);
+          const withProfile =
+            data.profile.length > 0 ? { ...sample, profile: data.profile } : sample;
+          return applyHorizonToSample(withProfile, data.composition);
         }
       } catch {
-        // Keep previous sample state if CONABIO request fails for a specific coordinate
+        // Keep previous sample state if SoilGrids request fails for a specific coordinate
       }
       return sample;
     }),
@@ -86,12 +83,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<PanelTab>('explorer');
   const [methodologyOpen, setMethodologyOpen] = useState(false);
 
-  const [depth, setDepth] = useState<DepthCode>('05cm');
+  const [depth, setDepth] = useState<DepthCode>('0-5cm');
   const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locationLabel, setLocationLabel] = useState<string>('');
 
   const [composition, setComposition] = useState<SoilComposition | null>(null);
-  const [edaphology, setEdaphology] = useState<ConabioEdaphologyMeta | null>(null);
+  const [edaphology, setEdaphology] = useState<SoilClassificationMeta | null>(null);
   const [profile, setProfile] = useState<SoilComposition[]>([]);
 
   const [isLoadingSoil, setIsLoadingSoil] = useState(false);
@@ -141,20 +138,7 @@ export default function App() {
       setErrorMessage(null);
 
       try {
-        const soilRes = await fetch(
-          `/api/soil?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&depth=${encodeURIComponent(targetDepth)}`,
-        );
-
-        if (queryId !== activeQueryIdRef.current) return;
-
-        if (!soilRes.ok) {
-          const errJson = (await soilRes.json().catch(() => null)) as { error?: string } | null;
-          throw new Error(
-            errJson?.error ?? 'No se pudo obtener respuesta del Geoportal de la CONABIO.',
-          );
-        }
-
-        const data = (await soilRes.json()) as SoilApiResponse;
+        const data = await querySoilGridsPoint(lat, lng, targetDepth);
         if (queryId !== activeQueryIdRef.current) return;
 
         setEdaphology(data.edaphology);
@@ -165,20 +149,25 @@ export default function App() {
           setActiveSampleId(null);
           setNoticeMessage(
             data.reason ??
-              'No hay datos de textura disponibles para esta coordenada en el Geoportal CONABIO.',
+              'No hay datos de textura disponibles para esta coordenada en ISRIC SoilGrids.',
           );
           setIsLoadingSoil(false);
           setIsLoadingProfile(false);
           return;
         }
 
-        const comp = data.composition;
-        const usda = classifyUsdaTexture(comp.clay, comp.silt, comp.sand);
-        setComposition(comp);
-        setProfile([comp]);
-        setIsLoadingSoil(false);
+        const currentDepth = depthRef.current;
+        const allHorizons = data.profile.length > 0 ? data.profile : [data.composition];
+        const activeComp =
+          allHorizons.find((h) => h.depth === currentDepth) ?? data.composition;
+        const usda = classifyUsdaTexture(activeComp.clay, activeComp.silt, activeComp.sand);
 
-        // Save point in session sample history
+        setComposition(activeComp);
+        setProfile(allHorizons);
+        setIsLoadingSoil(false);
+        setIsLoadingProfile(false);
+
+        // Save point in session sample history with full 6-depth vertical profile
         const sampleId = `${lat.toFixed(5)},${lng.toFixed(5)},${Date.now()}`;
         const nextIndex = ++sampleCounterRef.current;
         const label =
@@ -193,10 +182,10 @@ export default function App() {
           lat,
           lng,
           label,
-          depth: targetDepth,
-          composition: comp,
+          depth: activeComp.depth,
+          composition: activeComp,
           edaphology: data.edaphology,
-          profile: [comp],
+          profile: allHorizons,
           usdaClassId: usda.id,
           usdaClassName: usda.nameEs,
           createdAt: data.fetchedAt,
@@ -204,41 +193,6 @@ export default function App() {
 
         setActiveSampleId(sampleId);
         setSamples((prev) => [newRecord, ...prev].slice(0, 25));
-
-        // Fetch full 6-depth vertical profile in background and ALWAYS persist to sample record
-        fetch(`/api/soil/profile?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((prof: SoilProfileApiResponse | null) => {
-            if (!prof?.available || prof.horizons.length === 0) return;
-
-            const currentDepth = depthRef.current;
-            const matchingHorizon = prof.horizons.find((h) => h.depth === currentDepth);
-
-            setSamples((prev) =>
-              prev.map((item) => {
-                if (item.id !== sampleId) return item;
-                const withProfile: SampleRecord = { ...item, profile: prof.horizons };
-                return matchingHorizon
-                  ? applyHorizonToSample(withProfile, matchingHorizon)
-                  : withProfile;
-              }),
-            );
-
-            if (queryId === activeQueryIdRef.current) {
-              setProfile(prof.horizons);
-              if (matchingHorizon) {
-                setComposition(matchingHorizon);
-              }
-            }
-          })
-          .catch(() => {
-            // Keep single-depth reading intact if background profile fails
-          })
-          .finally(() => {
-            if (queryId === activeQueryIdRef.current) {
-              setIsLoadingProfile(false);
-            }
-          });
       } catch (err) {
         if (queryId !== activeQueryIdRef.current) return;
         setIsLoadingSoil(false);
@@ -246,7 +200,7 @@ export default function App() {
         setErrorMessage(
           err instanceof Error
             ? err.message
-            : 'Error de conexión con el Geoportal de la CONABIO.',
+            : 'Error de conexión con los servicios de ISRIC SoilGrids.',
         );
       }
     },
@@ -303,9 +257,7 @@ export default function App() {
             ? resolveSamplesForDepth(immediatelySynced, newDepth)
             : Promise.resolve({ updated: immediatelySynced, changed: false }),
           needsActiveFetch && selectedCoords && !activeSampleId
-            ? fetch(
-                `/api/soil?lat=${encodeURIComponent(selectedCoords.lat)}&lng=${encodeURIComponent(selectedCoords.lng)}&depth=${encodeURIComponent(newDepth)}`,
-              ).then((r) => (r.ok ? (r.json() as Promise<SoilApiResponse>) : null))
+            ? querySoilGridsPoint(selectedCoords.lat, selectedCoords.lng, newDepth).catch(() => null)
             : Promise.resolve(null),
         ]);
 
@@ -403,8 +355,8 @@ export default function App() {
         'Limo_pct',
         'Arena_pct',
         'Clase_Textural_USDA',
-        'Suelo_CONABIO',
-        'Clave_Suelo',
+        'Grupo_Suelo_WRB',
+        'Clave_WRB',
         'Fuente',
       ];
 
@@ -427,7 +379,7 @@ export default function App() {
           s.usdaClassName,
           formatSoilName(s.edaphology?.soilName ?? null) ?? '',
           s.edaphology?.soilCode ?? '',
-          'CONABIO Geoportal SNIB (Mapeo Digital de Suelos 1000m)',
+          'ISRIC SoilGrids v2.0 (250 m)',
         ]
           .map(escapeCsv)
           .join(',');
@@ -438,7 +390,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `edafologia_conabio_${depthSlug}_${new Date().toISOString().slice(0, 10)}.csv`;
+      link.download = `edafologia_soilgrids_${depthSlug}_${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -619,7 +571,7 @@ export default function App() {
                       : 'WGS84 EPSG:4326'}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>CONABIO Mapeo Digital de Suelos (1000 m)</span>
+                  <span>ISRIC SoilGrids v2.0 (250 m)</span>
                 </div>
               </div>
               {isLoadingSoil && (
@@ -755,8 +707,8 @@ export default function App() {
               {!activeUsdaClass && !isLoadingSoil && !errorMessage && !noticeMessage && (
                 <div className="pt-4 border-t border-slate-200 text-xs text-slate-600 leading-relaxed">
                   Haz clic en cualquier punto del mapa o ingresa coordenadas (latitud, longitud) para
-                  calcular al instante el porcentaje de arcilla, limo y arena desde el Geoportal de
-                  la CONABIO y ubicar el punto en el triángulo textural USDA.
+                  calcular al instante el porcentaje de arcilla, limo y arena desde ISRIC SoilGrids
+                  v2.0 y ubicar el punto en el triángulo textural USDA.
                 </div>
               )}
 
@@ -802,26 +754,28 @@ export default function App() {
                     </div>
                   </dl>
 
-                  {/* CONABIO Edafología Vector Metadata (when present) */}
+                  {/* ISRIC SoilGrids WRB Classification Metadata (when present) */}
                   {edaphology && (edaphology.soilName || edaphology.soilCode) && (
                     <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
-                      <span className="font-medium text-slate-900">Unidad CONABIO:</span>
+                      <span className="font-medium text-slate-900">Grupo WRB (ISRIC):</span>
                       <span>
-                        {formatSoilName(edaphology.soilName) ?? edaphology.soilCode}
-                        {edaphology.soilCode && edaphology.soilName
+                        {edaphology.soilName ?? edaphology.soilCode}
+                        {edaphology.soilCode &&
+                        edaphology.soilName &&
+                        edaphology.soilCode !== edaphology.soilName
                           ? ` (${edaphology.soilCode})`
                           : ''}
                       </span>
                       {edaphology.textureGroup && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>Clase INEGI: {formatSoilName(edaphology.textureGroup)}</span>
+                          <span>{edaphology.textureGroup}</span>
                         </>
                       )}
                       {edaphology.physicalPhase && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>Fase física: {formatSoilName(edaphology.physicalPhase)}</span>
+                          <span>{edaphology.physicalPhase}</span>
                         </>
                       )}
                     </div>
@@ -889,8 +843,8 @@ export default function App() {
                   Perfil edáfico vertical (0–200 cm)
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
-                  Variación de arcilla, limo y arena en los seis horizontes estándar del Mapa
-                  Digital de Suelos de la CONABIO para la coordenada seleccionada.
+                  Variación de arcilla, limo y arena en los seis horizontes estándar de ISRIC
+                  SoilGrids v2.0 (GlobalSoilMap) para la coordenada seleccionada.
                 </p>
               </div>
 
@@ -1044,7 +998,7 @@ export default function App() {
               R. Gámez-Pastrana • Universidad Veracruzana
             </span>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
-              <span>Datos: Geoportal CONABIO</span>
+              <span>Datos: ISRIC SoilGrids v2.0</span>
               <span aria-hidden="true" className="text-slate-300">
                 ·
               </span>

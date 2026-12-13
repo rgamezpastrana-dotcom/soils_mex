@@ -1,3 +1,8 @@
+import {
+  buildSoilGridsGetMapUrl,
+  buildSoilGridsLegendUrl,
+  getSoilColorRamp,
+} from './soilgridsClient';
 import { SOIL_DEPTHS, type BasemapMode, type DepthCode, type SampleRecord, type WmsOverlayMode } from '../types/soil';
 
 const TARGET_DPI = 300;
@@ -449,24 +454,27 @@ export async function exportCartographicMapPng(options: ExportMapOptions): Promi
       )
     : Promise.resolve([]);
 
-  // Single-pass crisp CONABIO WMS image matching the exact EPSG:3857 map frame BBOX
+  // Single-pass crisp ISRIC SoilGrids WMS image matching the exact EPSG:3857 map frame BBOX
   const maxWmsDim = 1800;
   const wmsScale = Math.min(1, maxWmsDim / Math.max(mapW, mapH));
   const wmsW = Math.max(64, Math.round(mapW * wmsScale));
   const wmsH = Math.max(64, Math.round(mapH * wmsScale));
 
-  const wmsImagePromise = options.wmsLayerName
-    ? loadImage(
-        `/api/wms?REQUEST=GetMap&LAYERS=${encodeURIComponent(options.wmsLayerName)}&SRS=EPSG:3857&BBOX=${minX.toFixed(2)},${minY.toFixed(2)},${maxX.toFixed(2)},${maxY.toFixed(2)}&WIDTH=${wmsW}&HEIGHT=${wmsH}`,
-      )
-    : Promise.resolve(null);
+  const wmsUrl = buildSoilGridsGetMapUrl(
+    options.wmsOverlay,
+    options.depth,
+    [minX, minY, maxX, maxY],
+    wmsW,
+    wmsH,
+  );
+  const wmsImagePromise = wmsUrl ? loadImage(wmsUrl) : Promise.resolve(null);
 
-  const legendImagePromise =
-    config.showLegend && options.wmsLayerName
-      ? loadImage(
-          `/api/wms?request=GetLegendGraphic&layer=${encodeURIComponent(options.wmsLayerName)}`,
-        )
-      : Promise.resolve(null);
+  const colorRamp = getSoilColorRamp(options.wmsOverlay);
+  const legendUrl =
+    config.showLegend && !colorRamp
+      ? buildSoilGridsLegendUrl(options.wmsOverlay, options.depth)
+      : null;
+  const legendImagePromise = legendUrl ? loadImage(legendUrl) : Promise.resolve(null);
 
   const [baseTiles, refTiles, wmsImg, legendImg] = await Promise.all([
     baseTilesPromise,
@@ -793,16 +801,49 @@ export async function exportCartographicMapPng(options: ExportMapOptions): Promi
       ctx.fillText(options.wmsLayerTitle, padX, cursorY);
       cursorY += 26;
 
-      if (options.wmsOverlay !== 'edaphology') {
+      if (colorRamp) {
         ctx.fillStyle = '#64748B';
         ctx.font = `500 18px ${MONO}`;
         ctx.fillText(`Profundidad: ${depthLabel} (%)`, padX, cursorY);
         cursorY += 22;
-      }
 
-      if (legendImg) {
+        const rowH = 38;
+        const boxPad = 18;
+        const cols = 2;
+        const rows = Math.ceil(colorRamp.length / cols);
+        const boxH = rows * rowH + boxPad * 2;
+        const colW = (innerW - boxPad * 2) / cols;
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#E2E8F0';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(padX, cursorY, innerW, boxH);
+        ctx.strokeRect(padX, cursorY, innerW, boxH);
+
+        colorRamp.forEach((stop, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const sx = padX + boxPad + col * colW;
+          const sy = cursorY + boxPad + row * rowH;
+
+          ctx.fillStyle = stop.color;
+          ctx.fillRect(sx, sy + 4, 34, 24);
+          ctx.strokeStyle = '#94A3B8';
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(sx, sy + 4, 34, 24);
+
+          ctx.fillStyle = '#1E293B';
+          ctx.font = `500 18px ${MONO}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(stop.label, sx + 44, sy + 16);
+        });
+
+        ctx.textBaseline = 'alphabetic';
+        cursorY += boxH + 34;
+      } else if (legendImg) {
         const maxLegW = innerW - 20;
-        const maxLegH = 420;
+        const maxLegH = 440;
         const scale = Math.min(2.2, maxLegW / legendImg.width, maxLegH / legendImg.height);
         const drawW = Math.round(legendImg.width * scale);
         const drawH = Math.round(legendImg.height * scale);
@@ -929,7 +970,7 @@ export async function exportCartographicMapPng(options: ExportMapOptions): Promi
     ctx.fillText('Datum: WGS84 · Proyección: Web Mercator', padX, crsY + 6);
     ctx.fillStyle = '#64748B';
     ctx.font = `400 15px ${SANS}`;
-    ctx.fillText('Fuente: Geoportal SNIB — CONABIO', padX, crsY + 30);
+    ctx.fillText('Fuente: ISRIC SoilGrids v2.0 (250 m)', padX, crsY + 30);
   }
 
   // 7. Bottom Footer Credits
@@ -939,7 +980,7 @@ export async function exportCartographicMapPng(options: ExportMapOptions): Promi
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillText(
-    'Fuente: Geoportal SNIB — CONABIO (Mapeo Digital de Suelos 1000 m) · Mapa base: Esri.',
+    'Fuente: ISRIC SoilGrids v2.0 (250 m) · Mapa base: Esri.',
     OUTER_PAD,
     footerY,
   );
@@ -968,7 +1009,7 @@ export async function exportCartographicMapPng(options: ExportMapOptions): Promi
   const downloadUrl = URL.createObjectURL(finalBlob);
   const link = document.createElement('a');
   link.href = downloadUrl;
-  link.download = `mapa_suelos_conabio_${depthSlug}_${todayStr}.png`;
+  link.download = `mapa_suelos_soilgrids_${depthSlug}_${todayStr}.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
